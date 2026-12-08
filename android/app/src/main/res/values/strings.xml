@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">NEUAURA</string>
+    <string name="title_activity_main">NEUAURA</string>
+    <string name="package_name">com.neuaura.app</string>
+    <string name="custom_url_scheme">com.neuaura.app</string>
+</resources>

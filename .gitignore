@@ -35,6 +35,10 @@ backend/.env
 backend/.env.*
 !backend/.env.example
 
+# Capacitor generated web assets
+android/app/src/main/assets/public/
+ios/App/App/public/
+
 .DS_Store
 *.log
 

@@ -2,12 +2,48 @@
 const express = require("express");
 const cors = require("cors");
 const multer = require("multer");
-require("dotenv").config();
+const path = require("path");
+require("dotenv").config({ path: path.join(__dirname, ".env") });
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.use(cors({ origin: "http://localhost:5173" }));
+const defaultLocalOrigins = [
+  "http://localhost:5173",
+  "http://localhost:4173",
+];
+const capacitorOrigins = [
+  "capacitor://localhost",
+  "https://localhost",
+];
+const rawAllowedOrigins = process.env.ALLOWED_ORIGINS;
+const envAllowedOrigins = rawAllowedOrigins
+  ? rawAllowedOrigins
+      .split(",")
+      .map((origin) => origin.trim().replace(/\/+$/, ""))
+      .filter((origin) => origin && origin !== "*")
+  : defaultLocalOrigins;
+
+const allowedOrigins = Array.from(
+  new Set([...envAllowedOrigins, ...capacitorOrigins])
+);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin) {
+        return callback(null, true);
+      }
+
+      const normalizedOrigin = origin.replace(/\/+$/, "");
+      if (allowedOrigins.includes(normalizedOrigin)) {
+        return callback(null, true);
+      }
+
+      return callback(null, false);
+    },
+  })
+);
 app.use(express.json());
 
 const upload = multer({
@@ -55,15 +91,56 @@ app.post("/api/transcribe", upload.single("audio"), async (req, res) => {
 
     const formData = new FormData();
 
+    const mimeToExt = {
+      "audio/webm": "webm",
+      "audio/mp4": "mp4",
+      "audio/m4a": "m4a",
+      "audio/x-m4a": "m4a",
+      "audio/aac": "aac",
+      "audio/ogg": "ogg",
+      "audio/wav": "wav",
+      "audio/wave": "wav",
+      "audio/x-wav": "wav",
+      "audio/mpeg": "mp3",
+      "audio/mp3": "mp3",
+    };
+    const extToMime = {
+      webm: "audio/webm",
+      mp4: "audio/mp4",
+      m4a: "audio/mp4",
+      aac: "audio/aac",
+      ogg: "audio/ogg",
+      wav: "audio/wav",
+      mp3: "audio/mpeg",
+    };
+
+    const rawMime = (req.body.mime_type || req.file.mimetype || "")
+      .split(";")[0]
+      .trim()
+      .toLowerCase();
+    const origName = (req.file.originalname || "").trim();
+    const origExt = origName.includes(".")
+      ? origName.split(".").pop().toLowerCase()
+      : "";
+
+    let finalMime = rawMime;
+    if (!finalMime || finalMime === "application/octet-stream") {
+      finalMime = extToMime[origExt] || "audio/webm";
+    }
+    if (finalMime === "video/mp4") {
+      finalMime = "audio/mp4";
+    }
+
+    const finalExt =
+      origExt && extToMime[origExt] ? origExt : mimeToExt[finalMime] || "webm";
+    const finalFilename =
+      origName && origExt ? origName : `recording.${finalExt}`;
+
     const audioBlob = new Blob([req.file.buffer], {
-      type: req.file.mimetype || "audio/webm",
+      type: finalMime,
     });
 
-    formData.append(
-      "file",
-      audioBlob,
-      req.file.originalname || "recording.webm"
-    );
+    formData.append("file", audioBlob, finalFilename);
     formData.append("model", "saaras:v4");
     formData.append("mode", "transcribe");
     formData.append("language_code", languageCode);

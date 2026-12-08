@@ -3,11 +3,40 @@
   box-sizing: border-box;
 }
 
+html {
+  scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+}
+
 body {
   margin: 0;
   background: #f5f6fa;
   color: #202334;
   font-family: Inter, Arial, sans-serif;
+  overflow-wrap: break-word;
+}
+
+img, svg, video, audio {
+  max-width: 100%;
+}
+
+audio {
+  width: 100%;
+  display: block;
+  margin-top: 8px;
+}
+
+.app,
+.container,
+.panel,
+.conversation,
+.order-editor,
+.feedback-form,
+.translation-card,
+.kitchen-order,
+.table-card,
+.feedback-record,
+.selected-speaker {
+  min-width: 0;
 }
 
 button, input, textarea, select {
@@ -21,10 +50,11 @@ button {
 .header {
   background: #171a2b;
   color: white;
-  padding: 19px 6%;
+  padding: max(19px, env(safe-area-inset-top, 0px)) max(6%, env(safe-area-inset-right, 0px)) 19px max(6%, env(safe-area-inset-left, 0px));
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 15px;
 }
 
@@ -64,8 +94,32 @@ button {
 
 .container {
   max-width: 1100px;
-  padding: 0 22px;
+  width: 100%;
+  padding: 0 max(22px, env(safe-area-inset-right, 0px)) 0 max(22px, env(safe-area-inset-left, 0px));
   margin: 36px auto;
+}
+
+.config-alert {
+  background: #fff2f2;
+  border: 1px solid #f4b8b8;
+  color: #9e2222;
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.error-text {
+  color: #c62828;
+}
+
+.audio-replay-row {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .welcome {
@@ -83,6 +137,7 @@ button {
   font-size: clamp(27px, 4vw, 38px);
   margin: 10px 0;
   letter-spacing: -0.8px;
+  color: #202334;
 }
 
 .welcome > p, .muted {
@@ -102,6 +157,7 @@ button {
   color: #53566b;
   border: 1px solid #e4e5ed;
   padding: 12px 16px;
+  min-height: 44px;
   border-radius: 10px;
   font-size: 13px;
   font-weight: 600;
@@ -232,6 +288,7 @@ textarea {
 
 .secondary-button, .primary-button {
   padding: 12px 16px;
+  min-height: 44px;
   border: 0;
   border-radius: 9px;
   font-weight: 700;
@@ -263,7 +320,10 @@ textarea {
   color: #625ad8;
   font-size: 12px;
   font-weight: 700;
-  padding: 9px 0;
+  min-height: 44px;
+  padding: 9px 4px;
+  display: inline-flex;
+  align-items: center;
 }
 
 .danger {
@@ -409,7 +469,7 @@ textarea {
 }
 
 footer {
-  padding: 28px;
+  padding: 28px max(28px, env(safe-area-inset-right, 0px)) max(28px, calc(20px + env(safe-area-inset-bottom, 0px))) max(28px, env(safe-area-inset-left, 0px));
   text-align: center;
   color: #888b9b;
   font-size: 12px;
@@ -417,12 +477,12 @@ footer {
 
 @media (max-width: 700px) {
   .header {
-    padding: 15px 18px;
+    padding: max(15px, calc(10px + env(safe-area-inset-top, 0px))) max(18px, env(safe-area-inset-right, 0px)) 15px max(18px, env(safe-area-inset-left, 0px));
   }
 
   .container {
     margin: 25px auto;
-    padding: 0 14px;
+    padding: 0 max(14px, env(safe-area-inset-right, 0px)) 0 max(14px, env(safe-area-inset-left, 0px));
   }
 
   .panel {
@@ -443,11 +503,39 @@ footer {
   }
 
   .nav-button {
-    padding: 11px 6px;
+    padding: 10px 8px;
+    line-height: 1.25;
   }
 
   .section-heading {
     align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .conversation-heading,
+  .kitchen-item,
+  .history-row {
+    flex-wrap: wrap;
+  }
+
+  input, textarea, select {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  .selected-speaker .voice-options .primary-button,
+  .feedback-voice .primary-button {
+    width: 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .form-grid, .table-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .conversation, .order-editor, .feedback-form {
+    padding: 15px;
   }
 }
 

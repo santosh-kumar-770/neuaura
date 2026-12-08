@@ -1,6 +1,160 @@
 
 import { useEffect, useRef, useState } from "react";
+import { Capacitor } from "@capacitor/core";
 import "./App.css";
+
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "")
+  .trim()
+  .replace(/\/+$/, "");
+
+function getApiBaseUrl() {
+  if (!API_BASE_URL) {
+    throw new Error(
+      "Backend URL is not configured (VITE_API_BASE_URL is missing). Set VITE_API_BASE_URL at build time before using voice or translation features."
+    );
+  }
+  return API_BASE_URL;
+}
+
+function isNativeCapacitorApp() {
+  try {
+    return (
+      typeof Capacitor !== "undefined" &&
+      typeof Capacitor.isNativePlatform === "function" &&
+      Capacitor.isNativePlatform()
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getPlatformName() {
+  if (!isNativeCapacitorApp()) return "web";
+  try {
+    return Capacitor.getPlatform();
+  } catch {
+    return "web";
+  }
+}
+
+function getMicrophoneDeniedMessage() {
+  const platform = getPlatformName();
+  if (platform === "android") {
+    return "Microphone permission was denied. Open phone Settings → Apps → NEUAURA → Permissions → Microphone and choose Allow, or type your message below.";
+  }
+  if (platform === "ios") {
+    return "Microphone permission was denied. Open iPhone Settings → NEUAURA → Microphone and enable access, or type your message below.";
+  }
+  return "Microphone permission was denied. Allow microphone access in your browser site settings and try again, or type your message below.";
+}
+
+const MIME_TO_EXTENSION = {
+  "audio/mp4": "mp4",
+  "audio/m4a": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/webm": "webm",
+  "audio/ogg": "ogg",
+  "audio/aac": "aac",
+  "audio/wav": "wav",
+  "audio/wave": "wav",
+  "audio/x-wav": "wav",
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+};
+
+function getPreferredRecorderMimeType() {
+  if (
+    typeof MediaRecorder === "undefined" ||
+    typeof MediaRecorder.isTypeSupported !== "function"
+  ) {
+    return "";
+  }
+
+  const candidates = isNativeCapacitorApp() && getPlatformName() === "ios"
+    ? [
+        "audio/mp4;codecs=mp4a.40.2",
+        "audio/mp4",
+        "audio/aac",
+        "audio/webm;codecs=opus",
+        "audio/webm",
+      ]
+    : [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4;codecs=mp4a.40.2",
+        "audio/mp4",
+        "audio/ogg;codecs=opus",
+        "audio/aac",
+      ];
+
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || "";
+}
+
+function resolveAudioUploadMeta(recorderMimeType, selectedMimeType, chunks) {
+  const chunkType = chunks?.find((chunk) => chunk?.type)?.type || "";
+  const rawMime = (recorderMimeType || selectedMimeType || chunkType || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+
+  let mimeType = rawMime;
+  if (mimeType === "video/mp4") {
+    mimeType = "audio/mp4";
+  }
+
+  if (!mimeType || !MIME_TO_EXTENSION[mimeType]) {
+    mimeType =
+      typeof MediaRecorder !== "undefined" &&
+      typeof MediaRecorder.isTypeSupported === "function" &&
+      MediaRecorder.isTypeSupported("audio/mp4") &&
+      !MediaRecorder.isTypeSupported("audio/webm")
+        ? "audio/mp4"
+        : "audio/webm";
+  }
+
+  return {
+    mimeType,
+    extension: MIME_TO_EXTENSION[mimeType] || "webm",
+  };
+}
+
+async function requestMicrophoneStream() {
+  if (!navigator.mediaDevices?.getUserMedia || typeof window.MediaRecorder === "undefined") {
+    throw new Error(
+      "Audio recording is not supported on this device/browser. You can still type messages below."
+    );
+  }
+
+  if (navigator.permissions?.query) {
+    try {
+      const status = await navigator.permissions.query({ name: "microphone" });
+      if (status?.state === "denied") {
+        throw new Error(getMicrophoneDeniedMessage());
+      }
+    } catch (permError) {
+      if (permError?.message === getMicrophoneDeniedMessage()) {
+        throw permError;
+      }
+      // Some mobile WebViews throw on permissions.query({ name: 'microphone' }); fall back to getUserMedia.
+    }
+  }
+
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    if (
+      error?.name === "NotAllowedError" ||
+      error?.name === "PermissionDeniedError" ||
+      /permission|denied/i.test(error?.message || "")
+    ) {
+      throw new Error(getMicrophoneDeniedMessage(), { cause: error });
+    }
+    throw new Error(
+      "Could not start microphone recording. Check that a microphone is available and try again, or type your message below.",
+      { cause: error }
+    );
+  }
+}
 
 
 const sampleMenu = [
@@ -332,18 +486,56 @@ const submitFeedback = () => {
       maximumFractionDigits: 0,
     }).format(amount);
 
+async function playMessageAudio(messageId, audioUrl) {
+  if (!audioUrl) return;
+
+  try {
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+      audioPlayerRef.current.currentTime = 0;
+    }
+
+    const audio = new Audio(audioUrl);
+    audio.playsInline = true;
+    audioPlayerRef.current = audio;
+
+    await audio.play();
+
+    setConversation((previous) =>
+      previous.map((item) =>
+        item.id === messageId
+          ? { ...item, speechBlocked: false, speechNotice: "" }
+          : item
+      )
+    );
+  } catch (playError) {
+    console.warn("Audio playback requires a user tap:", playError);
+    setConversation((previous) =>
+      previous.map((item) =>
+        item.id === messageId
+          ? {
+              ...item,
+              speechBlocked: true,
+              speechNotice:
+                "Audio playback was blocked until you tap. Tap Replay audio below to listen.",
+            }
+          : item
+      )
+    );
+  }
+}
+
 async function generateSpeech(text, languageCode, messageId) {
   setConversation((previous) =>
     previous.map((item) =>
       item.id === messageId
-        ? { ...item, speechStatus: "generating" }
+        ? { ...item, speechStatus: "generating", speechNotice: "", speechBlocked: false }
         : item
     )
   );
 
   try {
-    const apiBase =
-      import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
+    const apiBase = getApiBaseUrl();
 
     const response = await fetch(`${apiBase}/api/speak`, {
       method: "POST",
@@ -374,22 +566,7 @@ async function generateSpeech(text, languageCode, messageId) {
       )
     );
 
-    // Stop previously playing audio.
-    if (audioPlayerRef.current) {
-      audioPlayerRef.current.pause();
-      audioPlayerRef.current.currentTime = 0;
-    }
-
-    const audio = new Audio(audioUrl);
-    audioPlayerRef.current = audio;
-
-    // Attempt automatic playback.
-    try {
-      await audio.play();
-    } catch (playError) {
-      console.warn("Automatic playback was blocked:", playError);
-      // The audio player will still allow manual playback.
-    }
+    await playMessageAudio(messageId, audioUrl);
 
   } catch (error) {
     console.error("NEUAURA speech generation error:", error);
@@ -477,8 +654,7 @@ async function addConversationMessage(text, messageSpeaker) {
     sourceLanguageCode !== "en-IN"
   ) {
     try {
-      const apiBase =
-        import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
+      const apiBase = getApiBaseUrl();
 
       const response = await fetch(`${apiBase}/api/translate`, {
         method: "POST",
@@ -583,8 +759,7 @@ async function addConversationMessage(text, messageSpeaker) {
 
   try {
     if (sourceLanguageCode !== targetLanguageCode) {
-      const apiBase =
-        import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
+      const apiBase = getApiBaseUrl();
 
       const response = await fetch(
         `${apiBase}/api/translate-message`,
@@ -650,7 +825,7 @@ async function addConversationMessage(text, messageSpeaker) {
 }
 
 
-async function transcribeAudio(audioBlob, recordingSpeaker) {
+async function transcribeAudio(audioBlob, recordingSpeaker, audioMeta) {
   setIsTranscribing(true);
   setTranscriptionError("");
 
@@ -666,12 +841,13 @@ async function transcribeAudio(audioBlob, recordingSpeaker) {
   };
 
   try {
+    const { mimeType, extension } = audioMeta || resolveAudioUploadMeta(audioBlob.type, "", []);
     const formData = new FormData();
-    const extension = audioBlob.type.includes("webm") ? "webm" : "audio";
     formData.append("audio", audioBlob, `neuaura-recording.${extension}`);
+    formData.append("mime_type", mimeType);
     formData.append("language_code", languageCodes[language] || "unknown");
 
-    const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
+    const apiBase = getApiBaseUrl();
     const response = await fetch(`${apiBase}/api/transcribe`, {
       method: "POST",
       body: formData,
@@ -708,18 +884,15 @@ const startFeedbackRecording = async () => {
     setFeedbackTranscript("");
     setFeedbackTranslation("");
 
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error("Microphone access is not supported by this browser.");
-    }
-
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: true,
-    });
+    const stream = await requestMicrophoneStream();
 
     feedbackStreamRef.current = stream;
     feedbackChunksRef.current = [];
 
-    const recorder = new MediaRecorder(stream);
+    const selectedMimeType = getPreferredRecorderMimeType();
+    const recorder = selectedMimeType
+      ? new MediaRecorder(stream, { mimeType: selectedMimeType })
+      : new MediaRecorder(stream);
     feedbackRecorderRef.current = recorder;
 
     recorder.ondataavailable = (event) => {
@@ -733,15 +906,26 @@ const startFeedbackRecording = async () => {
         setIsFeedbackRecording(false);
         setIsFeedbackProcessing(true);
 
+        const audioMeta = resolveAudioUploadMeta(
+          recorder.mimeType,
+          selectedMimeType,
+          feedbackChunksRef.current
+        );
         const audioBlob = new Blob(feedbackChunksRef.current, {
-          type: recorder.mimeType || "audio/webm",
+          type: audioMeta.mimeType,
         });
 
+        if (audioBlob.size === 0) {
+          throw new Error("The feedback recording was empty. Please record again.");
+        }
+
+        const apiBase = getApiBaseUrl();
         const formData = new FormData();
-        formData.append("audio", audioBlob, "feedback.webm");
+        formData.append("audio", audioBlob, `feedback.${audioMeta.extension}`);
+        formData.append("mime_type", audioMeta.mimeType);
         formData.append("language_code", feedbackLanguage);
 
-        const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || "http://localhost:5000"}/api/transcribe`, {
+        const response = await fetch(`${apiBase}/api/transcribe`, {
           method: "POST",
           body: formData,
         });
@@ -765,7 +949,7 @@ const startFeedbackRecording = async () => {
           setFeedbackTranslation(transcript);
         } else {
           const translationResponse = await fetch(
-            `${import.meta.env.VITE_API_BASE_URL || "http://localhost:5000"}/api/translate`,
+            `${apiBase}/api/translate`,
             {
               method: "POST",
               headers: {
@@ -805,6 +989,8 @@ const startFeedbackRecording = async () => {
     setIsFeedbackRecording(true);
   } catch (error) {
     setFeedbackError(error.message);
+    feedbackStreamRef.current?.getTracks().forEach((track) => track.stop());
+    feedbackStreamRef.current = null;
     setIsFeedbackRecording(false);
   }
 };
@@ -823,20 +1009,16 @@ async function startMicrophoneRecording() {
   setTranscriptionError("");
   setTranscriptionStatus("");
 
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-    setRecordingError(
-      "Audio recording is not supported in this browser. Try the latest Chrome or Edge over HTTPS or localhost."
-    );
-    return;
-  }
-
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await requestMicrophoneStream();
     mediaStreamRef.current = stream;
     audioChunksRef.current = [];
     recordingSpeakerRef.current = speaker;
 
-    const recorder = new MediaRecorder(stream);
+    const selectedMimeType = getPreferredRecorderMimeType();
+    const recorder = selectedMimeType
+      ? new MediaRecorder(stream, { mimeType: selectedMimeType })
+      : new MediaRecorder(stream);
     mediaRecorderRef.current = recorder;
 
     recorder.ondataavailable = (event) => {
@@ -846,8 +1028,13 @@ async function startMicrophoneRecording() {
     };
 
     recorder.onstop = async () => {
+      const audioMeta = resolveAudioUploadMeta(
+        recorder.mimeType,
+        selectedMimeType,
+        audioChunksRef.current
+      );
       const audioBlob = new Blob(audioChunksRef.current, {
-        type: recorder.mimeType || "audio/webm",
+        type: audioMeta.mimeType,
       });
       const nextUrl = URL.createObjectURL(audioBlob);
 
@@ -867,16 +1054,15 @@ async function startMicrophoneRecording() {
         return;
       }
 
-      await transcribeAudio(audioBlob, capturedSpeaker);
+      await transcribeAudio(audioBlob, capturedSpeaker, audioMeta);
     };
 
     recorder.start();
     setIsRecording(true);
   } catch (error) {
     setRecordingError(
-      error?.name === "NotAllowedError"
-        ? "Microphone permission was denied. Allow microphone access in your browser and try again."
-        : "Could not start microphone recording. Check that a microphone is connected and try again."
+      error?.message ||
+        "Could not start microphone recording. Check that a microphone is available and try again, or type your message below."
     );
     mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
     mediaStreamRef.current = null;
@@ -908,8 +1094,20 @@ function sendConversationMessage() {
       0
     );
 
+  const handleFieldFocusCapture = (event) => {
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")
+    ) {
+      window.setTimeout(() => {
+        target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }, 250);
+    }
+  };
+
   return (
-    <div className="app">
+    <div className="app" onFocusCapture={handleFieldFocusCapture}>
       <header className="header">
         <div className="brand">
           <div className="brand-icon">N</div>
@@ -922,6 +1120,14 @@ function sendConversationMessage() {
       </header>
 
       <main className="container">
+        {!API_BASE_URL && (
+          <div className="config-alert" role="alert">
+            <strong>Backend URL not configured.</strong> Set{" "}
+            <code>VITE_API_BASE_URL</code> at build time (or in <code>.env</code>{" "}
+            for local development) so voice transcription, translation, and speech playback can reach the server.
+          </div>
+        )}
+
         <section className="welcome">
           <span className="eyebrow">RESTAURANT OPERATIONS PLATFORM</span>
           <h2>Every conversation. Every order. Every table.</h2>
@@ -1125,6 +1331,46 @@ function sendConversationMessage() {
             {message.speaker.toUpperCase()} · {message.from}
           </span>
           <p>{message.original}</p>
+          <div className="translation-output">
+            <span className="eyebrow">
+              TRANSLATED FOR {message.to.toUpperCase()}
+            </span>
+            {message.communicationTranslationStatus === "translating" && (
+              <p className="muted">Translating with Sarvam…</p>
+            )}
+            {message.communicationTranslationStatus === "complete" && (
+              <p>{message.communicationTranslation}</p>
+            )}
+            {message.communicationTranslationStatus === "failed" && (
+              <p className="error-text">
+                Translation failed: {message.communicationTranslationError}
+              </p>
+            )}
+            {message.speechStatus === "generating" && (
+              <p className="helper">Generating translated audio…</p>
+            )}
+            {message.speechStatus === "ready" && message.audioUrl && (
+              <div className="audio-replay-row">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => playMessageAudio(message.id, message.audioUrl)}
+                >
+                  🔊 Replay audio ({message.to})
+                </button>
+              </div>
+            )}
+            {message.speechNotice && (
+              <p className="helper error-text" role="status">
+                {message.speechNotice}
+              </p>
+            )}
+            {message.speechStatus === "failed" && (
+              <p className="helper error-text">
+                Audio failed: {message.speechError}
+              </p>
+            )}
+          </div>
           {message.speaker === "Customer" && (
             <div className="translation-output">
               <span className="eyebrow">ENGLISH FOR MENU MATCHING</span>
@@ -1270,6 +1516,32 @@ function sendConversationMessage() {
           <span className="helper">{message.time}</span>
         </div>
         <p><strong>{message.from}:</strong> {message.original}</p>
+        <p className="muted">
+          <strong>{message.to} translation:</strong>{" "}
+          {message.communicationTranslationStatus === "translating"
+            ? "Translating…"
+            : message.communicationTranslationStatus === "complete"
+              ? message.communicationTranslation
+              : message.communicationTranslationStatus === "failed"
+                ? `Translation failed (${message.communicationTranslationError})`
+                : "Pending."}
+        </p>
+        {message.speechStatus === "ready" && message.audioUrl && (
+          <div className="audio-replay-row">
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => playMessageAudio(message.id, message.audioUrl)}
+            >
+              🔊 Replay audio ({message.to})
+            </button>
+          </div>
+        )}
+        {message.speechNotice && (
+          <p className="helper error-text" role="status">
+            {message.speechNotice}
+          </p>
+        )}
         {message.speaker === "Customer" && (
           <p className="muted">
             <strong>English for menu matching:</strong>{" "}
